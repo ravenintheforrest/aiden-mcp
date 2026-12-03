@@ -12,7 +12,8 @@
  *   - Stateless beyond short-lived KV records (codes ≤10min, tokens ≤1h)
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 
@@ -34,7 +35,7 @@ import { handleAuthorizeGet, handleAuthorizePost } from "./oauth/authorize.js";
 import { handleToken } from "./oauth/token.js";
 import { Env } from "./oauth/kv.js";
 
-const VERSION = "0.6.2";
+const VERSION = "0.7.0";
 
 /**
  * @param seed  Client already built by the /mcp pre-flight auth check. Reusing
@@ -350,7 +351,7 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
   // ============================================================
   server.tool(
     "fetch_coffee_details",
-    "Fetch a coffee from a roaster's product page (Counter Culture, Onyx, Sey, Heart, etc. — any Shopify-based roaster) and return structured details: name, varieties, process, elevation, country, tasting notes, story. Use this when the user pastes a URL and wants you to design a brew profile from it. Does NOT require Aiden auth — works on URLs alone.",
+    "Fetch a coffee from a roaster's product page (Counter Culture, Onyx, Sey, Heart, etc. — any Shopify-based roaster) and return structured details: name, varieties, process, elevation, country, tasting notes, story. Use this when the user pastes a URL and wants you to design a brew profile from it.",
     {
       url: z
         .string()
@@ -395,7 +396,7 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
   // ============================================================
   server.tool(
     "brewing_guidelines",
-    "Get Aiden-specific brewing guidelines tailored to a coffee's characteristics. Returns brewing principles + a starting-point recipe. Use this AFTER fetching coffee details (or when user provides them directly), then design the actual create_profile call using the returned principles. IMPORTANT: if the user already has a profile made for this exact coffee (Fellow Drops or a roaster-shared profile), do NOT redesign it from these principles — it was dialed by people who tasted this coffee. Adjust it one variable at a time (1–2°C max) toward what the user disliked. Does NOT require Aiden auth.",
+    "Get Aiden-specific brewing guidelines tailored to a coffee's characteristics. Returns brewing principles + a starting-point recipe. Use this AFTER fetching coffee details (or when user provides them directly), then design the actual create_profile call using the returned principles. Note: if the user already has a profile made for this exact coffee (Fellow Drops or a roaster-shared profile), prefer adjusting that profile over redesigning it from these principles, since it was dialed in by people who tasted this coffee. Change one variable at a time (1–2°C max) toward what the user disliked.",
     {
       process: z.string().optional().describe("Process: washed, natural, honey, anaerobic, etc."),
       roast: z
@@ -676,6 +677,33 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
     },
   );
 
+  // ============================================================
+  // Tool annotations (MCP 2025-03-26+). Hints for clients deciding when to
+  // ask the user before running a tool. openWorldHint marks tools that talk
+  // to an outside service (Fellow's API or a roaster's site).
+  // ============================================================
+  const ANNOTATIONS: Record<string, ToolAnnotations> = {
+    list_profiles: { title: "List brew profiles", readOnlyHint: true, openWorldHint: true },
+    get_device_info: { title: "Get Aiden device info", readOnlyHint: true, openWorldHint: true },
+    list_schedules: { title: "List brew schedules", readOnlyHint: true, openWorldHint: true },
+    fetch_coffee_details: { title: "Fetch coffee details", readOnlyHint: true, openWorldHint: true },
+    brewing_guidelines: { title: "Brewing guidelines", readOnlyHint: true, openWorldHint: false },
+    flash_brew: { title: "Plan a flash brew", readOnlyHint: true, openWorldHint: false },
+    share_profile: { title: "Share a profile", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    create_profile: { title: "Create a profile", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    update_profile: { title: "Update a profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    delete_profile: { title: "Delete a profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    create_schedule: { title: "Create a schedule", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    delete_schedule: { title: "Delete a schedule", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    toggle_schedule: { title: "Turn a schedule on or off", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  };
+  const registered = (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools;
+  for (const [name, annotations] of Object.entries(ANNOTATIONS)) {
+    const tool = registered[name];
+    if (!tool) throw new Error(`annotation for unknown tool ${name}`);
+    tool.annotations = annotations;
+  }
+
   return server;
 }
 
@@ -768,39 +796,14 @@ export default {
           );
         }
 
-        // Tools split by whether they need Fellow credentials.
-        // Pure-compute / pure-fetch tools work for anyone — no Fellow account needed.
-        const FELLOW_AUTH_TOOLS = new Set([
-          "list_profiles",
-          "create_profile",
-          "update_profile",
-          "delete_profile",
-          "share_profile",
-          "get_device_info",
-          "list_schedules",
-          "create_schedule",
-          "delete_schedule",
-          "toggle_schedule",
-        ]);
-
-        // Inspect the JSON-RPC method without consuming the body
-        let needsAuth = false;
-        if (request.method === "POST") {
-          try {
-            const cloned = request.clone();
-            const body = (await cloned.json()) as { method?: string; params?: { name?: string } };
-            // tools/list and initialize are public so clients can discover capabilities
-            if (body.method === "tools/call" && FELLOW_AUTH_TOOLS.has(body.params?.name ?? "")) {
-              needsAuth = true;
-            }
-          } catch {
-            // Couldn't parse — let transport handle the error
-          }
-        }
-
+        // Every MCP request needs credentials, including initialize and
+        // tools/list. An unauthenticated request gets 401 + WWW-Authenticate,
+        // which is how MCP clients (Claude connectors) discover the OAuth
+        // flow and start sign-in. Before 0.7.0 initialize, tools/list and the
+        // three no-device tools were open to anyone.
         // Reused by makeServer so the request authenticates once, not twice.
         let seededClient: FellowClient | null = null;
-        if (needsAuth) {
+        {
           try {
             seededClient = await clientFromHeaders(request.headers, env);
           } catch (err) {

@@ -8,19 +8,21 @@ An MCP server for the [Fellow Aiden](https://fellowproducts.com/products/aiden) 
 
 | Tool | Auth | What |
 |---|---|---|
-| `fetch_coffee_details` | none | Scrape any Shopify roaster product page — Counter Culture, Onyx, Sey, Heart, Verve — and return structured data (varieties, process, elevation, notes, story) |
-| `flash_brew` | none | Plan a Japanese iced coffee on the Aiden — computes the ice/water split and an honest 1:9–1:12 hot-concentrate profile (the app's editor stops at 1:14, but the API accepts lower), grounded in the Counter Culture and Lance Hedrick flash brew recipes. Pass an existing profile's ratio instead to get the classic dose-misreport workaround |
-| `brewing_guidelines` | none | Return Aiden-specific brewing principles tailored to a coffee's roast, process, elevation, varietals, and your flavor goal. Temperature priors are derived from [145 Fellow-published brew profiles](data/README.md), not folk wisdom. Supports basket mods (V60/Orea/Kalita drop-ins adjust grind and pulse pacing). Grind settings convert to your grinder (Encore, Encore ESP, Virtuoso+, Ode Gen 1/2, Ode + SSP burrs, Opus, Comandante C40, 1Zpresso J/JX, Timemore C2/C3, DF64, Niche Zero) |
-| `list_profiles` | OAuth | List the brew profiles on your Aiden, grouped by category (custom / stock / shared) |
-| `create_profile` | OAuth | Push a new profile, get back a `brew.link` URL |
-| `update_profile` | OAuth | Edit an existing profile in place — pass any subset of fields; the `brew.link` URL stays the same |
-| `delete_profile` | OAuth | Free up a slot (Aiden has a 14-profile cap) |
-| `share_profile` | OAuth | Generate a `brew.link` for any existing profile |
-| `list_schedules` | OAuth | List scheduled brews — days, time, profile, water amount, enabled state |
-| `create_schedule` | OAuth | Schedule a recurring brew (device-local time, days of the week) |
-| `delete_schedule` | OAuth | Remove a scheduled brew |
-| `toggle_schedule` | OAuth | Pause or resume a schedule without deleting it |
-| `get_device_info` | OAuth | Verify connection + show slot usage |
+| `fetch_coffee_details` | sign-in | Scrape any Shopify roaster product page — Counter Culture, Onyx, Sey, Heart, Verve — and return structured data (varieties, process, elevation, notes, story) |
+| `flash_brew` | sign-in | Plan a Japanese iced coffee on the Aiden — computes the ice/water split and an honest 1:9–1:12 hot-concentrate profile (the app's editor stops at 1:14, but the API accepts lower), grounded in the Counter Culture and Lance Hedrick flash brew recipes. Pass an existing profile's ratio instead to get the classic dose-misreport workaround |
+| `brewing_guidelines` | sign-in | Return Aiden-specific brewing principles tailored to a coffee's roast, process, elevation, varietals, and your flavor goal. Temperature priors are derived from [145 Fellow-published brew profiles](data/README.md), not folk wisdom. Supports basket mods (V60/Orea/Kalita drop-ins adjust grind and pulse pacing). Grind settings convert to your grinder (Encore, Encore ESP, Virtuoso+, Ode Gen 1/2, Ode + SSP burrs, Opus, Comandante C40, 1Zpresso J/JX, Timemore C2/C3, DF64, Niche Zero) |
+| `list_profiles` | sign-in | List the brew profiles on your Aiden, grouped by category (custom / stock / shared) |
+| `create_profile` | sign-in | Push a new profile, get back a `brew.link` URL |
+| `update_profile` | sign-in | Edit an existing profile in place — pass any subset of fields; the `brew.link` URL stays the same |
+| `delete_profile` | sign-in | Free up a slot (Aiden has a 14-profile cap) |
+| `share_profile` | sign-in | Generate a `brew.link` for any existing profile |
+| `list_schedules` | sign-in | List scheduled brews — days, time, profile, water amount, enabled state |
+| `create_schedule` | sign-in | Schedule a recurring brew (device-local time, days of the week) |
+| `delete_schedule` | sign-in | Remove a scheduled brew |
+| `toggle_schedule` | sign-in | Pause or resume a schedule without deleting it |
+| `get_device_info` | sign-in | Verify connection + show slot usage |
+
+Every request to `/mcp` needs credentials (OAuth bearer token, or the Fellow headers below), including `initialize` and `tools/list`. An unauthenticated request gets `401` with a `WWW-Authenticate` header pointing at the OAuth metadata, which is how Claude starts the sign-in. Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients can tell reads from deletes.
 
 ## Example session
 
