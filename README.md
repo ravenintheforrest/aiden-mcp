@@ -86,7 +86,7 @@ Your password reaches the server **exactly once** during OAuth sign-in. The serv
 
 1. Receives your email + password on the `/oauth/authorize` page
 2. Calls Fellow's `/auth/login` to validate them — gets back a JWT
-3. Stores **only the JWT** in Cloudflare KV (encrypted at rest, TTL matched to the JWT's own lifetime)
+3. Stores **only Fellow's JWT and refresh token** in Cloudflare KV (encrypted at rest), behind a 30-day access token; the short-lived JWT is renewed from Fellow's refresh token in memory, so routine use writes nothing to KV
 4. Discards the password
 
 No persistent storage of credentials. No logging of credentials. The JWT is what the server uses to call Fellow's API on your behalf.
@@ -162,7 +162,7 @@ The MCP validates client-side before calling Fellow's API, so you'll get clear e
 - **The 14-profile cap.** Aiden hardware limits you to 14 custom profiles. `create_profile` will return a clear error if you're at the cap; use `delete_profile` first.
 - **Fellow's API is private.** Endpoints discovered from the iOS app's network traffic. Fellow could change them at any time and break this. Two defenses are built in: every `create_profile`/`update_profile` verifies Fellow's response echo against what was sent (so a silently-ignored field becomes a loud warning instead of a bad brew), and a [scheduled canary](#api-drift-canary-optional) strict-validates every endpoint's response shape so drift gets caught before users hit it. Open an issue if it catches you anyway.
 - **One device per account assumed.** If your Fellow account has multiple Aidens, the MCP currently picks the first returned. Open an issue if you need multi-device.
-- **Re-auth is seamless.** Access tokens are matched to the Fellow JWT lifetime; when one expires, the client refreshes via OAuth refresh tokens without you re-entering your Fellow password. Only Fellow-issued tokens are ever stored (encrypted, in KV) — never the password itself.
+- **Re-auth is seamless.** Access tokens last 30 days and the Worker renews the ~15-minute Fellow JWT behind them itself; when an access token expires, the client refreshes via OAuth refresh tokens without you re-entering your Fellow password. Only Fellow-issued tokens are ever stored (encrypted, in KV) — never the password itself.
 
 ## Architecture
 
@@ -171,7 +171,7 @@ The MCP validates client-side before calling Fellow's API, so you'll get clear e
 - **OAuth 2.0** authorization code grant with PKCE (RFC 6749 + RFC 7636)
 - **Dynamic client registration** (RFC 7591)
 - **Discovery metadata** at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 + RFC 8414)
-- **No persistent state** beyond expiring KV records (auth codes ≤10min, access tokens matched to the Fellow JWT lifetime ≤30 days, refresh tokens and client registrations ≤90 days)
+- **No persistent state** beyond expiring KV records (auth codes ≤10min, access tokens ≤30 days, refresh tokens and client registrations ≤90 days)
 
 ## License
 
