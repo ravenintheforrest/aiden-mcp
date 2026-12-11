@@ -35,7 +35,7 @@ import { handleAuthorizeGet, handleAuthorizePost } from "./oauth/authorize.js";
 import { handleToken } from "./oauth/token.js";
 import { Env } from "./oauth/kv.js";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 /**
  * @param seed  Client already built by the /mcp pre-flight auth check. Reusing

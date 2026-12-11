@@ -1,5 +1,6 @@
 import { FellowClient, FellowApiError } from "./fellow-api.js";
-import { Env, getAccessToken } from "./oauth/kv.js";
+import { Env, getAccessToken, deleteAccessToken } from "./oauth/kv.js";
+import { currentFellowJwt } from "./oauth/fellow-jwt.js";
 
 /**
  * Tag types so the worker can decide whether a missing/invalid auth should
@@ -46,7 +47,11 @@ export async function clientFromHeaders(headers: Headers, env: Env): Promise<Fel
     const token = auth.slice(7).trim();
     const record = await getAccessToken(env, token);
     if (record) {
-      return FellowClient.fromJwt(record.fellow_jwt);
+      const jwt = await currentFellowJwt(env, token, record);
+      if (jwt) return FellowClient.fromJwt(jwt);
+      // Fellow refused to renew (refresh token revoked). Drop our token so
+      // the next request doesn't ask Fellow again, then fall through to 401.
+      await deleteAccessToken(env, token);
     }
     // Bearer token present but not valid (likely expired). Throw a tagged
     // error so the worker can deliver a clear "please reconnect" message

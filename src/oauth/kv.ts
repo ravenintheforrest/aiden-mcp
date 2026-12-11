@@ -4,7 +4,14 @@
  * Three categories of records, each with appropriate TTLs:
  *   client:<client_id>   → registered client metadata (90 days)
  *   code:<code>          → auth-code state pre-token-exchange (10 minutes)
- *   token:<access_token> → access-token state with Fellow JWT (1 hour)
+ *   token:<access_token> → access-token state with Fellow JWT + Fellow refresh
+ *                          token (30 days when Fellow gave a refresh token;
+ *                          otherwise the Fellow JWT's own lifetime)
+ *   refresh:<token>      → our refresh token (90 days, rotated on use)
+ *
+ * KV writes are capped at 1,000/day on the free plan across the whole
+ * account, so nothing on the per-request path writes here. See
+ * oauth/fellow-jwt.ts for how the short-lived Fellow JWT is renewed.
  *
  * IMPORTANT: We never store Fellow passwords. Only the JWT Fellow itself
  * issues after we successfully authenticate the user is persisted, and
@@ -127,6 +134,10 @@ export async function getAccessToken(env: Env, token: string): Promise<AccessTok
     return null;
   }
   return record;
+}
+
+export async function deleteAccessToken(env: Env, token: string): Promise<void> {
+  await env.AIDEN_OAUTH.delete(`token:${token}`);
 }
 
 // ============================================================

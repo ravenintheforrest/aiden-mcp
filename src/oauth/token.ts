@@ -21,10 +21,13 @@ import {
 } from "./kv.js";
 import { FellowClient } from "../fellow-api.js";
 
-// Access tokens are capped at 30 days but in practice track the Fellow JWT,
-// which lives only ~15 minutes — so Claude refreshes roughly every 15 min via
-// the refresh grant. That's invisible to the user once refresh tokens work.
-const MAX_TTL_SEC = 60 * 60 * 24 * 30; // 30 days cap
+// Access tokens live 30 days when we hold Fellow's refresh token: the
+// short-lived (~15 min) Fellow JWT inside is renewed on the request path
+// without touching KV (oauth/fellow-jwt.ts). Until 0.8.0 the access token
+// tracked the Fellow JWT, so every client ran the refresh grant every ~15
+// minutes and each run cost 2 KV writes + 1 delete. Without a Fellow refresh
+// token we can't renew the JWT, so the access token still tracks it.
+const MAX_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 const FALLBACK_TTL_SEC = 60 * 60 * 24; // 24h if JWT exp not parseable
 
 export async function handleToken(request: Request, env: Env): Promise<Response> {
@@ -149,9 +152,11 @@ async function issueTokens(
   const now = Date.now();
 
   const jwtExp = FellowClient.jwtExpiry(params.fellow_jwt);
-  const ttlSec = jwtExp
-    ? Math.max(60, Math.min(MAX_TTL_SEC, jwtExp - Math.floor(now / 1000)))
-    : FALLBACK_TTL_SEC;
+  const ttlSec = params.fellow_refresh
+    ? MAX_TTL_SEC
+    : jwtExp
+      ? Math.max(60, Math.min(MAX_TTL_SEC, jwtExp - Math.floor(now / 1000)))
+      : FALLBACK_TTL_SEC;
 
   await putAccessToken(env, access_token, {
     client_id: params.client_id,

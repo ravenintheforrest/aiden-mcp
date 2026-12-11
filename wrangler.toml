@@ -23,7 +23,8 @@ crons = ["0 * * * *"]
 mode = "smart"
 
 # OAuth state: client registrations, auth codes, access tokens.
-# Auth codes have 10min TTL, access tokens 1hr, client registrations long-lived.
+# Auth codes 10min, access tokens 30 days, refresh tokens 90 days, clients 90 days.
+# Keep request-path writes at zero: the account has 1,000 KV writes/day free.
 # Nothing in here is a Fellow password — only short-lived JWTs Fellow itself issues.
 [[kv_namespaces]]
 binding = "AIDEN_OAUTH"

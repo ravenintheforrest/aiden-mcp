@@ -182,8 +182,9 @@ async function checkStoredValues(env: Env, custom: FellowProfile[]): Promise<str
   );
 
   const previous = await env.AIDEN_OAUTH.get(PROFILE_SNAPSHOT_KEY);
+  if (previous === snapshot) return []; // unchanged: no KV write
   await env.AIDEN_OAUTH.put(PROFILE_SNAPSHOT_KEY, snapshot);
-  if (previous === null || previous === snapshot) return [];
+  if (previous === null) return [];
 
   // Name what moved, per profile — "p3.bloomTemperature: 93 → 199" reads a
   // lot faster at 7am than two JSON blobs.
@@ -255,10 +256,17 @@ async function report(env: Env, findings: string[]): Promise<void> {
   const fingerprint = findings.length ? findings.join("|") : "ok";
   const previous = await env.AIDEN_OAUTH.get(FINGERPRINT_KEY);
 
-  await env.AIDEN_OAUTH.put(
-    LAST_REPORT_KEY,
-    JSON.stringify({ at: new Date().toISOString(), ok: findings.length === 0, findings }),
-  );
+  // The heartbeat record is rewritten when the result changes, or once a day
+  // otherwise: 24 writes/day just to restamp "still ok" ate into the account's
+  // 1,000 KV writes/day.
+  const last = (await env.AIDEN_OAUTH.get(LAST_REPORT_KEY, "json")) as { at?: string } | null;
+  const lastAt = last?.at ? Date.parse(last.at) : 0;
+  if (previous !== fingerprint || !(Date.now() - lastAt < 23 * 60 * 60 * 1000)) {
+    await env.AIDEN_OAUTH.put(
+      LAST_REPORT_KEY,
+      JSON.stringify({ at: new Date().toISOString(), ok: findings.length === 0, findings }),
+    );
+  }
 
   if (findings.length) {
     console.error(`canary: ${findings.length} finding(s)\n${findings.map((f) => `  - ${f}`).join("\n")}`);
