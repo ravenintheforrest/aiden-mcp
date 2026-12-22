@@ -22,6 +22,21 @@ An MCP server for the [Fellow Aiden](https://fellowproducts.com/products/aiden) 
 | `toggle_schedule` | OAuth | Pause or resume a schedule without deleting it |
 | `get_device_info` | OAuth | Verify connection + show slot usage |
 
+### Espresso Series 1 (experimental, untested on hardware)
+
+| Tool | Auth | What |
+|---|---|---|
+| `espresso_guidelines` | none | Coffee (roast, process, elevation, notes, goal, or your Aiden profile's temp) → a starting pressure profile (classic / lever / modern / turbo shape) with reasons and dial-in steps |
+| `get_espresso_device_info` | OAuth | Name, firmware, online, active profile |
+| `list_espresso_profiles` | OAuth | Custom, Fellow factory and Drops profiles with dose/yield, temp, pre-infusion and stages |
+| `create_espresso_profile` | OAuth | Push a pressure profile (up to 10 stages), optionally make it active; returns a brew.link |
+| `update_espresso_profile` | OAuth | Change any subset of a custom profile's fields |
+| `delete_espresso_profile` | OAuth | Delete a custom profile (no undo) |
+| `set_active_espresso_profile` | OAuth | Select the profile on the machine's front panel |
+| `share_espresso_profile` | OAuth | Permanent brew.link snapshot |
+
+ES1 routes are `/v2/solo/devices/{FS_id}/…`; route map and body rules from [ehthayer/curvia's FELLOW_API.md](https://github.com/ehthayer/curvia/blob/main/FELLOW_API.md). Writes are allowlisted (Fellow rejects unknown fields) and echo-checked. Fellow's cloud carries no live pressure, flow or shot history for the ES1.
+
 ## Example session
 
 > **You:** I picked up [this coffee from Counter Culture](https://counterculturecoffee.com/products/mpemba-natural-sundried). My old profile tasted thin and sour — I want to actually taste the fig and strawberry. Make me a new profile and push it to my Aiden.
