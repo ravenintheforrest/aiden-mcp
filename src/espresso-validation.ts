@@ -171,6 +171,15 @@ export function checkEspressoPayload(p: Record<string, unknown>): string[] {
   return errs;
 }
 
+/** Key-order-independent JSON (Fellow echoes stages as {pressure,duration}). */
+function canon(v: unknown): string {
+  return JSON.stringify(v, (_k, x) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b)))
+      : x,
+  );
+}
+
 /** Fields Fellow returned with different values than we sent. */
 export function diffEspressoEcho(sent: Record<string, unknown>, got: EspressoProfile): string[] {
   const out: string[] = [];
@@ -178,7 +187,7 @@ export function diffEspressoEcho(sent: Record<string, unknown>, got: EspressoPro
     if (k === "folder" || k === "settingsVersion") continue;
     const g = (got as Record<string, unknown>)[k];
     if (g === undefined) continue; // not echoed; can't judge
-    if (JSON.stringify(g) !== JSON.stringify(v) && !(v == null && g == null)) {
+    if (canon(g) !== canon(v) && !(v == null && g == null)) {
       out.push(`${k}: sent ${JSON.stringify(v)}, saved ${JSON.stringify(g)}`);
     }
   }
