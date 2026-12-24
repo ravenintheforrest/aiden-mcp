@@ -26,6 +26,7 @@ import { brewingGuidelines } from "./brewing-guidelines.js";
 import { flashBrewPlan } from "./flash-brew.js";
 import { SUPPORTED_GRINDERS } from "./grinders.js";
 import { runCanary } from "./canary.js";
+import { registerBaristaTools, handleBaristaHttp } from "./barista.js";
 import {
   espressoFieldsSchema,
   buildEspressoPayload,
@@ -687,6 +688,9 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
     },
   );
 
+  // Weekend Barista: log cups, feedback and dialing-in notes for the iPhone app (src/barista.ts).
+  registerBaristaTools(server, getClient, env);
+
   // ============================================================
   // Espresso Series 1 tools
   // ============================================================
@@ -913,6 +917,10 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
     update_espresso_profile: { title: "Update an espresso profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     delete_espresso_profile: { title: "Delete an espresso profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     set_active_espresso_profile: { title: "Select an espresso profile", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    log_cup: { title: "Log a cup (Weekend Barista)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    add_feedback: { title: "Add cup feedback (Weekend Barista)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    add_dial_note: { title: "Add a dialing-in note (Weekend Barista)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    coffee_log: { title: "Read the coffee log (Weekend Barista)", readOnlyHint: true, openWorldHint: false },
     share_espresso_profile: { title: "Share an espresso profile", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   };
   const registered = (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools;
@@ -982,6 +990,11 @@ export default {
           },
           docs: "https://github.com/ravenintheforrest/aiden-mcp",
         });
+      }
+
+      // ---- Weekend Barista app mailbox (src/barista.ts) ----
+      if (pathname.startsWith("/wb/")) {
+        return handleBaristaHttp(request, env, pathname);
       }
 
       // ---- MCP resource endpoint ----
