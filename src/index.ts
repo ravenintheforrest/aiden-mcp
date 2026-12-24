@@ -27,6 +27,16 @@ import { flashBrewPlan } from "./flash-brew.js";
 import { SUPPORTED_GRINDERS } from "./grinders.js";
 import { runCanary } from "./canary.js";
 import {
+  espressoFieldsSchema,
+  buildEspressoPayload,
+  checkEspressoPayload,
+  diffEspressoEcho,
+  describeEspresso,
+  espressoOrigin,
+  fieldsFromWire,
+} from "./espresso-validation.js";
+import { espressoGuidelines } from "./espresso-guidelines.js";
+import {
   protectedResourceMetadata,
   authorizationServerMetadata,
 } from "./oauth/discovery.js";
@@ -35,7 +45,7 @@ import { handleAuthorizeGet, handleAuthorizePost } from "./oauth/authorize.js";
 import { handleToken } from "./oauth/token.js";
 import { Env } from "./oauth/kv.js";
 
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 
 /**
  * @param seed  Client already built by the /mcp pre-flight auth check. Reusing
@@ -678,6 +688,206 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
   );
 
   // ============================================================
+  // Espresso Series 1 tools
+  // ============================================================
+  const espressoFail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+
+  server.tool(
+    "get_espresso_device_info",
+    "Check the Fellow Espresso Series 1 on this account: name, firmware, whether it's online, which profile is active, and how many custom profiles it holds. Note: Fellow's cloud has no live pressure/flow/shot data for the ES1; only profiles.",
+    {},
+    async () => {
+      const client = await getClient();
+      const d = await client.getEspressoDevice();
+      const profiles = await client.listEspressoProfiles();
+      const active = profiles.find((p) => p.id === d.activeProfileId);
+      const custom = profiles.filter((p) => espressoOrigin(p) === "custom").length;
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Espresso machine: ${d.displayName ?? "Espresso Series 1"} (${d.id})\n` +
+              `Online: ${d.isConnected === false ? "no" : d.isConnected ? "yes" : "unknown"}\n` +
+              `Firmware: ${d.firmwareVersion ?? "unknown"}\n` +
+              `Active profile: ${active ? `${active.title} (${active.id})` : (d.activeProfileId ?? "none")}\n` +
+              `Profiles visible: ${profiles.length} (${custom} custom)`,
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    "list_espresso_profiles",
+    "List the pressure profiles on the Espresso Series 1, grouped as custom (yours, editable), Fellow factory, and Fellow Drops. Each line shows dose/yield, temperature, pre-infusion and the pressure stages.",
+    {
+      include_raw: boolish.default(false).describe("Also return Fellow's raw JSON (large). Only for debugging."),
+    },
+    async ({ include_raw }) => {
+      const client = await getClient();
+      const d = await client.getEspressoDevice();
+      const profiles = await client.listEspressoProfiles();
+      const groups: Record<"custom" | "factory" | "drop", typeof profiles> = { custom: [], factory: [], drop: [] };
+      for (const p of profiles) groups[espressoOrigin(p)].push(p);
+      const fmt = (p: (typeof profiles)[number]) =>
+        `  ${p.id}${p.id === d.activeProfileId ? " ★" : ""}  ${p.title ?? "(untitled)"}${p.roasterName ? ` (${p.roasterName})` : ""}  —  ${describeEspresso(p)}`;
+      const lines = [
+        `Custom (${groups.custom.length}):`,
+        ...groups.custom.map(fmt),
+        "",
+        `Fellow factory (${groups.factory.length}, read-only):`,
+        ...groups.factory.map(fmt),
+        "",
+        `Fellow Drops (${groups.drop.length}, read-only):`,
+        ...groups.drop.map(fmt),
+        "",
+        "★ = active on the machine.",
+      ];
+      if (include_raw) lines.push("", "Raw:", JSON.stringify(profiles, null, 1));
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    },
+  );
+
+  server.tool(
+    "create_espresso_profile",
+    "Create a pressure profile on the Espresso Series 1 and return a brew.link. Give a title plus any fields; the rest default to Fellow's classic shot (18 g, 1:2, 93°C, 5 s pre-infusion at 3 bar, 25 s at 9 bar). Use espresso_guidelines first to design one from a coffee. Set make_active to put it on the machine's front panel.",
+    {
+      ...espressoFieldsSchema.shape,
+      title: z.string().min(1).max(50).describe("Name shown on the machine (plain ASCII)."),
+      make_active: boolish.default(false).describe("Also select it on the machine."),
+    },
+    async (input) => {
+      const { make_active, ...fields } = input;
+      const payload = buildEspressoPayload(espressoFieldsSchema.parse(fields));
+      const problems = checkEspressoPayload(payload);
+      if (problems.length) return espressoFail(`Profile not sent:\n  ${problems.join("\n  ")}`);
+      const client = await getClient();
+      const created = await client.createEspressoProfile(payload);
+      if (!created?.id) return espressoFail(`Fellow did not return a profile id: ${JSON.stringify(created).slice(0, 300)}`);
+      const drift = diffEspressoEcho(payload, created);
+      let text = `Created "${created.title}" (id ${created.id}): ${describeEspresso({ ...payload, ...created })}.`;
+      if (make_active) {
+        await client.setActiveEspressoProfile(created.id);
+        text += "\nIt's now the active profile on the machine.";
+      }
+      try {
+        text += `\nbrew.link: ${await client.shareEspressoProfile(created.id)}`;
+      } catch {
+        /* link is optional */
+      }
+      if (drift.length) text += `\n\n⚠ Fellow saved different values than sent (check in the Fellow app):\n  ${drift.join("\n  ")}`;
+      return { content: [{ type: "text", text }] };
+    },
+  );
+
+  server.tool(
+    "update_espresso_profile",
+    "Change a custom Espresso Series 1 profile in place. Pass its id or exact title plus only the fields to change; everything else keeps its value. Factory and Drops profiles can't be edited (create a copy instead). To replace the stages, pass the full new stages list.",
+    {
+      profile: z.string().min(1).describe("Profile id or exact title."),
+      ...espressoFieldsSchema.shape,
+    },
+    async (input) => {
+      const { profile: ref, ...fields } = input;
+      const client = await getClient();
+      const current = await client.findEspressoProfile(ref);
+      if (!current?.id) return espressoFail(`No espresso profile "${ref}". Call list_espresso_profiles.`);
+      if (espressoOrigin(current) !== "custom") {
+        return espressoFail(`"${current.title}" is a ${espressoOrigin(current)} profile and can't be edited. Create a custom copy with create_espresso_profile.`);
+      }
+      const payload = buildEspressoPayload(espressoFieldsSchema.parse(fields), fieldsFromWire(current));
+      const problems = checkEspressoPayload(payload);
+      if (problems.length) return espressoFail(`Profile not sent:\n  ${problems.join("\n  ")}`);
+      const saved = await client.updateEspressoProfile(current.id, payload);
+      const drift = diffEspressoEcho(payload, saved ?? {});
+      let text = `Updated "${payload.title}" (id ${current.id}): ${describeEspresso({ ...payload, ...(saved ?? {}) })}.`;
+      if (drift.length) text += `\n\n⚠ Fellow saved different values than sent:\n  ${drift.join("\n  ")}`;
+      return { content: [{ type: "text", text }] };
+    },
+  );
+
+  server.tool(
+    "delete_espresso_profile",
+    "Delete a custom Espresso Series 1 profile by id or exact title. Permanent: Fellow has no undo. Confirm with the user first.",
+    { profile: z.string().min(1).describe("Profile id or exact title.") },
+    async ({ profile: ref }) => {
+      const client = await getClient();
+      const current = await client.findEspressoProfile(ref);
+      if (!current?.id) return espressoFail(`No espresso profile "${ref}".`);
+      if (espressoOrigin(current) !== "custom") return espressoFail(`"${current.title}" is a ${espressoOrigin(current)} profile and can't be deleted.`);
+      await client.deleteEspressoProfile(current.id);
+      return { content: [{ type: "text", text: `Deleted "${current.title}" (${current.id}).` }] };
+    },
+  );
+
+  server.tool(
+    "set_active_espresso_profile",
+    "Select which profile shows on the Espresso Series 1's front panel (any profile: custom, factory or Drops). Does not start a shot.",
+    { profile: z.string().min(1).describe("Profile id or exact title.") },
+    async ({ profile: ref }) => {
+      const client = await getClient();
+      const p = await client.findEspressoProfile(ref);
+      if (!p?.id) return espressoFail(`No espresso profile "${ref}".`);
+      await client.setActiveEspressoProfile(p.id);
+      return { content: [{ type: "text", text: `"${p.title}" is now active on the machine.` }] };
+    },
+  );
+
+  server.tool(
+    "share_espresso_profile",
+    "Make a brew.link for an Espresso Series 1 profile. The link is a permanent snapshot: it can't be revoked and doesn't follow later edits.",
+    { profile: z.string().min(1).describe("Profile id or exact title.") },
+    async ({ profile: ref }) => {
+      const client = await getClient();
+      const p = await client.findEspressoProfile(ref);
+      if (!p?.id) return espressoFail(`No espresso profile "${ref}".`);
+      const link = await client.shareEspressoProfile(p.id);
+      return { content: [{ type: "text", text: `brew.link for "${p.title}": ${link}` }] };
+    },
+  );
+
+  server.tool(
+    "espresso_guidelines",
+    "Design a starting Espresso Series 1 pressure profile from a coffee's characteristics (roast, process, elevation, tasting notes, goal). Returns the profile fields ready for create_espresso_profile, the reasoning, and dial-in steps. Use fetch_coffee_details first when the user has a roaster URL. If the user has an Aiden profile for the same coffee, pass its bloom temperature as aiden_temp_c. If a Fellow Drop exists for this coffee, start from that instead. No auth needed.",
+    {
+      roast: z.enum(["light", "medium-light", "medium", "medium-dark", "dark"]).optional(),
+      process: z.string().optional().describe("e.g. washed, natural, honey, anaerobic."),
+      elevation: z.string().optional().describe("e.g. '1800-2000m' or '6000 ft'."),
+      tasting_notes: z.array(z.string()).optional(),
+      is_blend: boolish.optional(),
+      is_decaf: boolish.optional(),
+      goal: z
+        .enum(["balanced", "sweeter", "brighter", "more body", "less sour", "less bitter", "more clarity", "for milk"])
+        .optional()
+        .describe("What the user wants from this shot, or what to fix from the last one."),
+      style: z.enum(["auto", "classic", "lever", "modern", "turbo"]).optional().describe("Force a profile shape. Default auto."),
+      aiden_temp_c: z.coerce.number().min(80).max(100).optional().describe("Bloom temperature of the user's Aiden profile for this coffee."),
+      dose_g: z.coerce.number().min(6).max(30).optional(),
+    },
+    async (input) => {
+      const g = espressoGuidelines(input);
+      const p = g.profile;
+      const lines = [
+        `Shape: ${g.style}`,
+        "",
+        "Why:",
+        ...g.why.map((w) => `  - ${w}`),
+        "",
+        "Starting profile (pass to create_espresso_profile with a title):",
+        `  ${describeEspresso(buildEspressoPayload({ ...p, title: "preview" }) as never)}`,
+        "",
+        JSON.stringify(p),
+        "",
+        "Dial-in:",
+        ...g.dial_in.map((d) => `  - ${d}`),
+      ];
+      if (g.warnings.length) lines.push("", "Warnings:", ...g.warnings.map((w) => `  ⚠ ${w}`));
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    },
+  );
+
+  // ============================================================
   // Tool annotations (MCP 2025-03-26+). Hints for clients deciding when to
   // ask the user before running a tool. openWorldHint marks tools that talk
   // to an outside service (Fellow's API or a roaster's site).
@@ -696,6 +906,14 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
     create_schedule: { title: "Create a schedule", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     delete_schedule: { title: "Delete a schedule", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     toggle_schedule: { title: "Turn a schedule on or off", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    get_espresso_device_info: { title: "Get espresso machine info", readOnlyHint: true, openWorldHint: true },
+    list_espresso_profiles: { title: "List espresso profiles", readOnlyHint: true, openWorldHint: true },
+    espresso_guidelines: { title: "Espresso guidelines", readOnlyHint: true, openWorldHint: false },
+    create_espresso_profile: { title: "Create an espresso profile", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    update_espresso_profile: { title: "Update an espresso profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    delete_espresso_profile: { title: "Delete an espresso profile", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    set_active_espresso_profile: { title: "Select an espresso profile", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    share_espresso_profile: { title: "Share an espresso profile", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   };
   const registered = (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools;
   for (const [name, annotations] of Object.entries(ANNOTATIONS)) {

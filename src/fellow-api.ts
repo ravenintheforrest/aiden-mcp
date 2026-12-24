@@ -10,7 +10,10 @@
  * calls, discard. Nothing is stored server-side.
  */
 
-const BASE_URL = "https://l8qtmnc692.execute-api.us-west-2.amazonaws.com/v1";
+const API_ROOT = "https://l8qtmnc692.execute-api.us-west-2.amazonaws.com";
+const BASE_URL = `${API_ROOT}/v1`;
+/** Espresso Series 1 routes live under /v2/solo/ (ids prefixed FS_). */
+const SOLO_URL = `${API_ROOT}/v2/solo`;
 const USER_AGENT = "Fellow/5 CFNetwork/1568.300.101 Darwin/24.2.0";
 
 export interface FellowProfile {
@@ -207,10 +210,16 @@ export class FellowClient {
       headers: this.headers(),
     });
     const devices = (await r.json()) as FellowDevice[];
-    if (!devices?.length) {
+    // The device registry is shared across Fellow products. Once an
+    // Espresso Series 1 (FS_ id) is on the account, devices[0] may be the
+    // espresso machine, and every Aiden route 404s on it. Pick the brewer.
+    const aidens = Array.isArray(devices)
+      ? devices.filter((d) => !String(d.id ?? "").startsWith("FS_"))
+      : [];
+    if (!aidens.length) {
       throw new FellowApiError("No Aiden device found on this Fellow account", r.status);
     }
-    const d = devices[0];
+    const d = aidens.find((x) => String(x.id).startsWith("FB_")) ?? aidens[0];
     this.deviceId = d.id;
     this.deviceName = d.displayName ?? null;
     return d;
@@ -313,6 +322,126 @@ export class FellowClient {
   }
 
   // ============================================================
+  // Espresso Series 1 — /v2/solo/devices/{FS_id}/...
+  // Route map and body rules from ehthayer/curvia FELLOW_API.md.
+  // ============================================================
+
+  private espressoDevice: EspressoDevice | null = null;
+
+  private async soloJson<T>(path: string, init: RequestInit = {}, what = "request"): Promise<T> {
+    const r = await fetch(`${SOLO_URL}${path}`, { ...init, headers: this.headers() });
+    const text = await r.text();
+    let body: unknown = text;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      /* keep text */
+    }
+    if (!r.ok) {
+      const msg = (body as { message?: unknown } | null)?.message;
+      const detail = Array.isArray(msg) ? msg.join("; ") : typeof msg === "string" ? msg : text.slice(0, 300);
+      throw new FellowApiError(`Espresso ${what} failed (${r.status}): ${detail}`, r.status, body);
+    }
+    return body as T;
+  }
+
+  /** The Espresso Series 1 on this account (fresh read: carries activeProfileId). */
+  async getEspressoDevice(): Promise<EspressoDevice> {
+    if (!this.espressoDevice) {
+      const list = await this.soloJson<EspressoDevice[] | { items?: EspressoDevice[] }>(
+        "/devices",
+        {},
+        "device list",
+      );
+      const arr = Array.isArray(list) ? list : (list?.items ?? []);
+      const d = arr.find((x) => String(x.id ?? "").startsWith("FS_")) ?? arr[0];
+      if (!d?.id) {
+        throw new FellowApiError(
+          "No Espresso Series 1 found on this Fellow account. Set the machine up in the Fellow app first.",
+          404,
+        );
+      }
+      this.espressoDevice = d;
+    }
+    const id = encodeURIComponent(this.espressoDevice.id);
+    const full = await this.soloJson<EspressoDevice>(`/devices/${id}`, {}, "device read");
+    this.espressoDevice = { ...this.espressoDevice, ...full };
+    return this.espressoDevice;
+  }
+
+  private async espressoId(): Promise<string> {
+    if (!this.espressoDevice) await this.getEspressoDevice();
+    return encodeURIComponent(this.espressoDevice!.id);
+  }
+
+  /** Factory ("fellow"), Drops and the account's device-bound custom profiles. */
+  async listEspressoProfiles(): Promise<EspressoProfile[]> {
+    const id = await this.espressoId();
+    const list = await this.soloJson<EspressoProfile[]>(`/devices/${id}/profiles`, {}, "profile list");
+    return Array.isArray(list) ? list : [];
+  }
+
+  async findEspressoProfile(idOrTitle: string): Promise<EspressoProfile | null> {
+    const all = await this.listEspressoProfiles();
+    const want = idOrTitle.trim().toLowerCase();
+    return (
+      all.find((p) => p.id === idOrTitle) ??
+      all.find((p) => (p.title ?? "").trim().toLowerCase() === want) ??
+      null
+    );
+  }
+
+  async createEspressoProfile(payload: Record<string, unknown>): Promise<EspressoProfile> {
+    const id = await this.espressoId();
+    return this.soloJson<EspressoProfile>(
+      `/devices/${id}/profiles`,
+      { method: "POST", body: JSON.stringify({ ...payload, settingsVersion: nowVersion() }) },
+      "profile create",
+    );
+  }
+
+  /** PATCH validates the whole DTO, so callers send the full merged profile. */
+  async updateEspressoProfile(profileId: string, payload: Record<string, unknown>): Promise<EspressoProfile> {
+    const id = await this.espressoId();
+    return this.soloJson<EspressoProfile>(
+      `/devices/${id}/profiles/${encodeURIComponent(profileId)}`,
+      { method: "PATCH", body: JSON.stringify({ ...payload, settingsVersion: nowVersion() }) },
+      "profile update",
+    );
+  }
+
+  /** DELETE needs a settingsVersion body or Fellow answers 400. */
+  async deleteEspressoProfile(profileId: string): Promise<void> {
+    const id = await this.espressoId();
+    await this.soloJson(
+      `/devices/${id}/profiles/${encodeURIComponent(profileId)}`,
+      { method: "DELETE", body: JSON.stringify({ settingsVersion: nowVersion() }) },
+      "profile delete",
+    );
+  }
+
+  async setActiveEspressoProfile(profileId: string): Promise<void> {
+    const id = await this.espressoId();
+    await this.soloJson(
+      `/devices/${id}/active-profile`,
+      { method: "PATCH", body: JSON.stringify({ profileId, settingsVersion: nowVersion() }) },
+      "set active profile",
+    );
+  }
+
+  /** Permanent, non-revocable snapshot link. */
+  async shareEspressoProfile(profileId: string): Promise<string> {
+    const id = await this.espressoId();
+    const body = await this.soloJson<{ link?: string }>(
+      `/devices/${id}/profiles/${encodeURIComponent(profileId)}/share`,
+      { method: "POST" },
+      "share",
+    );
+    if (!body?.link) throw new FellowApiError("Fellow returned no brew.link", 500, body);
+    return body.link;
+  }
+
+  // ============================================================
   // Schedules — recurring brews triggered by the device
   // ============================================================
 
@@ -382,4 +511,50 @@ export interface FellowSchedule {
   amountOfWater: number;
   /** profile id, must match /^(p|plocal)\d+$/ */
   profileId: string;
+}
+
+/** Fellow's last-write-wins token: client-clock UNIX seconds. */
+function nowVersion(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+export interface EspressoDevice {
+  id: string;
+  displayName?: string;
+  deviceType?: string;
+  firmwareVersion?: string;
+  isConnected?: boolean;
+  activeProfileId?: string;
+  metricUnit?: boolean;
+  [key: string]: unknown;
+}
+
+export interface EspressoStage {
+  duration: number;
+  pressure: number;
+}
+
+export interface EspressoProfile {
+  id?: string;
+  title?: string;
+  notes?: string | null;
+  roasterName?: string | null;
+  grindSize?: number;
+  dose?: number;
+  ratio?: number;
+  temperature?: number;
+  adaptive?: boolean;
+  decliningTemp?: string;
+  transition?: string;
+  preInfusionEnabled?: boolean;
+  preInfusionHoldPressure?: number | null;
+  preInfusionFillFlowRate?: number | null;
+  preInfusionDuration?: number | null;
+  infusion?: EspressoStage[];
+  rampDownEnabled?: boolean;
+  rampDownEndPressure?: number | null;
+  rampDownDuration?: number | null;
+  folder?: string;
+  isDefaultProfile?: boolean;
+  [key: string]: unknown;
 }
