@@ -25,6 +25,7 @@ import { brewingGuidelines } from "./brewing-guidelines.js";
 import { flashBrewPlan } from "./flash-brew.js";
 import { SUPPORTED_GRINDERS } from "./grinders.js";
 import { runCanary } from "./canary.js";
+import { registerBaristaTools, handleBaristaHttp, BARISTA_TOOLS } from "./barista.js";
 import {
   protectedResourceMetadata,
   authorizationServerMetadata,
@@ -676,6 +677,9 @@ function makeServer(headers: Headers, env: Env, seed: FellowClient | null = null
     },
   );
 
+  // Weekend Barista: log cups, feedback and dialing-in notes for the iPhone app (src/barista.ts).
+  registerBaristaTools(server, getClient, env);
+
   return server;
 }
 
@@ -738,6 +742,11 @@ export default {
         });
       }
 
+      // ---- Weekend Barista app mailbox (src/barista.ts) ----
+      if (pathname.startsWith("/wb/")) {
+        return handleBaristaHttp(request, env, pathname);
+      }
+
       // ---- MCP resource endpoint ----
       if (pathname === "/mcp" || pathname === "/sse") {
         // This transport is stateless (sessionIdGenerator: undefined) and answers
@@ -781,6 +790,7 @@ export default {
           "create_schedule",
           "delete_schedule",
           "toggle_schedule",
+          ...BARISTA_TOOLS,
         ]);
 
         // Inspect the JSON-RPC method without consuming the body
